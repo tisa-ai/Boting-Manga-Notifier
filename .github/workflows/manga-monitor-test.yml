@@ -1,0 +1,32 @@
+name: 漫畫監控 V2.0 測試
+on:
+  workflow_dispatch:
+    inputs:
+      test_mode:
+        description: '選擇測試模式'
+        required: true
+        type: choice
+        options:
+          - simulate
+          - scan
+          - simulate-telegram
+        default: simulate
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 執行 V2.0 測試
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MODE: ${{ inputs.test_mode }}
+        run: |
+          if [ "$MODE" = "simulate-telegram" ]; then
+            python manga_monitor.py --mode simulate --notify-simulation
+          else
+            python manga_monitor.py --mode "$MODE"
+          fi
