@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Boting manga monitor V2.0. Real read-only scan + isolated simulated state tests.
+"""Boting manga monitor V2.2 production. Real read-only scan + isolated simulated state tests.
 No external dependencies. Real alerts only on sufficiently evidenced official items.
 """
 import argparse
@@ -21,6 +21,8 @@ VOLUME = re.compile(r'第\s*(\d+)\s*集|\(\s*(\d+)\s*\)')
 DATE = re.compile(r'(20\d\d)[/.-](\d{1,2})[/.-](\d{1,2})')
 BASELINE = 6
 STATE_FILE = Path('manga_state.json')
+# This file must be committed after a successful live run.
+SCAN_PAGES = 5
 
 class Parser(HTMLParser):
     def __init__(self):
@@ -85,15 +87,16 @@ def discover():
     Announcement headlines are NOT release proof; inspect detail pages for an explicit
     release marker and target volume. Missing a listing is not proof of no publication.
     """
-    candidates=[]; errors=[]; book_urls=set(); news_urls=set()
+    candidates=[]; errors=[]; book_urls=set(); news_urls=set(); diagnostics=[]
     for name,template,pages in [
-        ('planned',BASE+'/Search1.aspx?Page={}',3),
-        ('news',BASE+'/TNews_List.aspx?Type=0&Page={}',3)]:
+        ('planned',BASE+'/Search1.aspx?Page={}',SCAN_PAGES),
+        ('news',BASE+'/TNews_List.aspx?Type=0&Page={}',SCAN_PAGES)]:
         for page in range(1,pages+1):
             url=template.format(page)
             try: text,links=fetch(url)
             except Exception as e:
                 errors.append(f'{name} page {page}: {type(e).__name__}: {e}'); continue
+            diagnostics.append(f'{name} page {page}: {len(text)} visible characters, {len(links)} links')
             # Only accept a match in a short local context containing title and volume.
             for m in TITLE.finditer(text):
                 snippet=text[max(0,m.start()-60):m.end()+90]
@@ -126,7 +129,7 @@ def discover():
                 d=canonical_date(text[:250])
                 if d and d<=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat():
                     candidates.append(item(vol,'released',d,url,'官方出書公告全文'))
-    return candidates,errors
+    return candidates,errors,diagnostics
 
 def default_state(): return {'version':2,'sent':{}}
 def load_state(path):
@@ -211,7 +214,8 @@ def main():
             globals()['send_telegram']=labeled
         simulation(notify=args.notify_simulation)
         return
-    entries,errors=discover()
+    entries,errors,diagnostics=discover()
+    for line in diagnostics: print('SCAN:',line)
     print(f'官方來源候選事件: {len(entries)}; 讀取錯誤: {len(errors)}')
     for e in errors: print('ERROR:',e)
     if errors:
@@ -221,10 +225,22 @@ def main():
         for e in merge_candidates(entries): print('CANDIDATE:',json.dumps(e,ensure_ascii=False))
         print('Scan-only: no Telegram, no state changes')
         return
+    if os.environ.get('ALLOW_LIVE_NOTIFICATIONS') != 'YES':
+        sys.exit('安全限制：live 需要 ALLOW_LIVE_NOTIFICATIONS=YES；測試版不會自動發送真實通知')
+    if not STATE_FILE.exists():
+        sys.exit('缺少已提交的 manga_state.json，禁止 live 以避免重複通知')
     state=load_state(STATE_FILE)
-    fresh=process(entries,state,notify=True)
-    if fresh:
+    # Write state after each successful notification so partial failures are recoverable.
+    fresh=[]
+    for entry in merge_candidates(entries):
+        key=event_key(entry)
+        if key in state['sent']:
+            continue
+        send_telegram(message(entry))
+        print('SENT:',key,entry['source'])
+        state['sent'][key]={'source':entry['source'],'recorded_at':dt.datetime.now(dt.timezone.utc).isoformat()}
         STATE_FILE.write_text(json.dumps(state,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-    print(f'Live complete: {len(fresh)} new notifications')
+        fresh.append(key)
+    print(f'Live complete: {len(fresh)} new notifications; commit manga_state.json to persist state')
 
 if __name__=='__main__': main()
