@@ -17,4 +17,4 @@ jobs:
           python-version: '3.11'
 
       - name: 測試東立資料來源
-        run: python tongli_source_test.py
+        run: python tongli_source_test_v1_1.py
